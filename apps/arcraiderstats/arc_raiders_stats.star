@@ -1,7 +1,7 @@
 """
 Applet: Arc Raiders Stats
 Summary: Arc Raiders stats
-Description: Shows current Arc Raiders player count and Ceasefire (PvE) map condition timers. Event data from MetaForge (metaforge.app/arc-raiders). Canvas-based rendering with timeline animation system.
+Description: Shows current Arc Raiders player count and active event timers with map information. Canvas-based rendering with timeline animation system.
 Author: Chris Nourse
 """
 
@@ -16,14 +16,7 @@ ARC_RAIDERS_LOGO = ARC_RAIDERS_LOGO_2X.readall() if canvas.is2x() else ARC_RAIDE
 
 # API URLs
 STEAM_API_URL = "https://api.steampowered.com/ISteamUserStats/GetNumberOfCurrentPlayers/v1/?appid=1808500"
-# Schedule data from MetaForge (https://metaforge.app/arc-raiders) - attribution required
-EVENTS_API_URL = "https://metaforge.app/api/arc-raiders/events-schedule?region=north-america"
-
-# Only show these events (lowercase). Add names here to show more event types.
-EVENT_FILTER = ["ceasefire"]
-
-# How many upcoming (not yet active) events to show after the active ones
-NUM_UPCOMING = 1
+ARCRAIDERSHUB_API_URL = "https://arcraidershub.com/data/events.json"
 
 # Brand colors
 COLOR_RED = "#F10E12"
@@ -35,7 +28,7 @@ COLOR_WHITE = "#FFFFFF"
 
 # Cache TTL values (in seconds)
 PLAYER_CACHE_TTL = 600  # 10 minutes (http.get cache)
-EVENTS_TABLE_CACHE_TTL = 3600  # 1 hour (schedule covers ~40h ahead)
+EVENTS_TABLE_CACHE_TTL = 43200  # 12 hours (cache full event table)
 
 # Screen constants (resolution-aware)
 SCALE = 2 if canvas.is2x() else 1
@@ -170,58 +163,93 @@ def get_player_count():
     return None
 
 def get_current_events():
-    """Fetch Ceasefire events from the MetaForge events-schedule API.
+    """Fetch currently active events from ARCRaidersHub API with 12-hour cache.
 
-    Returns the Ceasefire event(s) active right now plus the next upcoming one,
-    so the display always has something to show as Ceasefire rotates maps hourly.
-    Each event dict has name, map, timestamp (unix seconds) and label
-    ("Ends In" for active, "Starts In" for upcoming).
+    Parses hourly schedule data and returns events active in the current UTC hour.
 
-    Returns None on API error, [] if no Ceasefire entries are scheduled.
+    Note: Arc Raiders events are global - they happen at the same UTC time for everyone.
+    Events are scheduled on an hourly basis (e.g., hour 14 = 14:00-15:00 UTC).
     """
-    response = http.get(EVENTS_API_URL, ttl_seconds = EVENTS_TABLE_CACHE_TTL)
+
+    # Fetch from API (http.get handles caching with ttl_seconds)
+    response = http.get(ARCRAIDERSHUB_API_URL, ttl_seconds = EVENTS_TABLE_CACHE_TTL)
     if response.status_code != 200:
-        return None
+        return None  # Return None to indicate API error
 
     response_data = response.json()
-    if not response_data or type(response_data) != "dict":
-        return None
+    if not response_data:
+        return None  # Return None to indicate API error
 
-    schedule = response_data.get("data", [])
+    # Get schedule array
+    schedule = response_data.get("schedule", [])
     if not schedule or type(schedule) != "list":
-        return []
+        return []  # Return empty list - no schedule data
 
-    now = int(time.now().unix)
+    # Get current time in UTC
+    now_utc = time.now().in_location("UTC")
+    current_hour = now_utc.hour
 
-    active = []
-    upcoming = []
+    # Calculate end of current hour (start of next hour)
+    # This gives us the timestamp when current events will end
+    year = now_utc.year
+    month = now_utc.month
+    day = now_utc.day
+    next_hour = (current_hour + 1) % 24
+    next_day_offset = 1 if next_hour == 0 else 0
+
+    # Create time at end of current hour
+    end_of_hour = time.time(
+        year = year,
+        month = month,
+        day = day + next_day_offset,
+        hour = next_hour,
+        minute = 0,
+        second = 0,
+        location = "UTC",
+    )
+    end_timestamp = int(end_of_hour.unix)
+
+    # Find schedule entry for current hour
+    current_schedule = None
     for entry in schedule:
-        if type(entry) != "dict":
+        if type(entry) == "dict" and entry.get("hour") == current_hour:
+            current_schedule = entry
+            break
+
+    if not current_schedule:
+        return []  # No schedule for current hour
+
+    # Extract events from each map
+    active_events = []
+    maps = response_data.get("maps", [])
+
+    for map_name in maps:
+        if type(map_name) != "string":
             continue
-        if entry.get("name", "").lower() not in EVENT_FILTER:
+
+        map_data = current_schedule.get(map_name)
+        if not map_data or type(map_data) != "dict":
             continue
 
-        start = int(entry.get("startTime", 0)) // 1000
-        end = int(entry.get("endTime", 0)) // 1000
-
-        if start <= now and now < end:
-            active.append({
-                "name": entry.get("name"),
-                "map": entry.get("map", "Unknown"),
-                "timestamp": end,
-                "label": "Ends In",
-            })
-        elif start > now:
-            upcoming.append({
-                "name": entry.get("name"),
-                "map": entry.get("map", "Unknown"),
-                "timestamp": start,
-                "label": "Starts In",
+        # Check for minor event
+        minor_event = map_data.get("minor")
+        if minor_event and type(minor_event) == "string":
+            active_events.append({
+                "name": minor_event,
+                "map": map_name,
+                "end_timestamp": end_timestamp,
             })
 
-    upcoming = sorted(upcoming, key = lambda e: e["timestamp"])
+        # Check for major event
+        major_event = map_data.get("major")
+        if major_event and type(major_event) == "string":
+            active_events.append({
+                "name": major_event,
+                "map": map_name,
+                "end_timestamp": end_timestamp,
+            })
 
-    return active + upcoming[:NUM_UPCOMING]
+    return active_events
 
 def format_number(num):
     """Format number in K format (e.g., 286.2K)"""
@@ -310,7 +338,7 @@ def render_positioned_text(text, x, y, font, color):
         ),
     )
 
-def format_time_adaptive(remaining_seconds, label = "Ends In"):
+def format_time_adaptive(remaining_seconds):
     """Format time string with adaptive resolution based on duration.
 
     Chooses the most appropriate time format to display meaningful information
@@ -327,7 +355,7 @@ def format_time_adaptive(remaining_seconds, label = "Ends In"):
         - "ended" for <= 0 seconds
     """
     if remaining_seconds <= 0:
-        return "Ended" if label == "Ends In" else "Now"
+        return "Ended"
 
     total_minutes = remaining_seconds // 60
     seconds = remaining_seconds % 60
@@ -340,15 +368,15 @@ def format_time_adaptive(remaining_seconds, label = "Ends In"):
     if total_hours >= 100:  # >= 100 hours, use days and hours
         d_str = ("0" + str(days)) if days < 10 else str(days)
         h_str = ("0" + str(hours)) if hours < 10 else str(hours)
-        return "%s %sd %sh" % (label, d_str, h_str)
+        return "Ends In %sd %sh" % (d_str, h_str)
     elif total_minutes >= 100:  # >= 100 minutes, use hours and minutes
         h_str = ("0" + str(total_hours)) if total_hours < 10 else str(total_hours)
         m_str = ("0" + str(minutes)) if minutes < 10 else str(minutes)
-        return "%s %sh %sm" % (label, h_str, m_str)
+        return "Ends In %sh %sm" % (h_str, m_str)
     else:  # < 100 minutes, use minutes and seconds
         m_str = ("0" + str(total_minutes)) if total_minutes < 10 else str(total_minutes)
         s_str = ("0" + str(seconds)) if seconds < 10 else str(seconds)
-        return "%s %sm %ss" % (label, m_str, s_str)
+        return "Ends In %sm %ss" % (m_str, s_str)
 
 def get_event_row_text(event, row_index, frame, animation_start_time, scroll_in_start, horizontal_scroll_speed):
     """Generate text content for an event row at a specific frame.
@@ -378,11 +406,11 @@ def get_event_row_text(event, row_index, frame, animation_start_time, scroll_in_
         # This allows countdown to continue accurately even when cycling through events
         seconds_since_start = frame / float(FRAMES_PER_SECOND)
         current_timestamp = animation_start_time + seconds_since_start
-        target_timestamp = event.get("timestamp", 0)
-        remaining_seconds = int(target_timestamp - current_timestamp)
+        end_timestamp = event.get("end_timestamp", 0)
+        remaining_seconds = int(end_timestamp - current_timestamp)
 
         # Format time string using adaptive formatting
-        base_text = format_time_adaptive(remaining_seconds, event.get("label", "Ends In"))
+        base_text = format_time_adaptive(remaining_seconds)
 
     # Apply horizontal scrolling throughout all phases if text is too long
     viewport_chars = SCREEN_WIDTH // CHAR_WIDTH
@@ -697,7 +725,7 @@ def render_display(player_count, events, show_player_count, show_events, display
             message = "API Error: Invalid data"
             message_color = COLOR_RED
         else:
-            message = "No Ceasefire scheduled"
+            message = "No active events"
             message_color = COLOR_CYAN
 
         # Create static display with message and header overlay
