@@ -6,9 +6,12 @@ desc: This app gets Volleyball data from the Skordle website to dplay on the Tid
 author: Woolycoin437420
 fileName: skordlevolleyball.star
 packageName: skordlevolleyball
+broken: true
+brokenReason: skordle.com request timed out.
 recommendedInterval: 5
+supports64x64: true
 category: sports
 tags:
   - volleyball
 published: '2023-11-07T14:45:58Z'
-updated: '2025-11-30T19:58:27Z'
+updated: '2026-10-01T18:17:06Z'
