@@ -1,7 +1,7 @@
 """
 Applet: ARC Raid Events
 Summary: ARC Raiders event timers
-Description: Displays active and upcoming ARC Raiders in-game events with live countdown timers. Features official brand colors, logo-stripe accents, scrolling event names, and map locations. Filter by map and server region with the configurable dropdowns. Data sourced from MetaForge.app.
+Description: Displays active and upcoming ARC Raiders in-game events with live countdown timers. Features official brand colors, logo-stripe accents, scrolling event names, and map locations. Filter by map, event type and server region with the configurable dropdowns. Data sourced from MetaForge.app.
 Author: jeffver
 """
 
@@ -49,6 +49,7 @@ MAP_SHORT = {
     "Blue Gate": "BGAT",
     "Stella Montis": "SMON",
     "Riven Tides": "RTID",
+    "Pendola Pass": "PPAS",
 }
 
 # Event short names
@@ -158,6 +159,7 @@ def main(config):
 
     # Config
     map_filter = config.get("map_filter", "All")
+    event_filter = config.get("event_filter", "All")
     region = config.get("region", DEFAULT_REGION)
 
     events = fetch_events(region)
@@ -167,6 +169,10 @@ def main(config):
     # Filter by map if specified
     if map_filter != "All":
         events = [e for e in events if e["map"] == map_filter]
+
+    # Filter by event type if specified
+    if event_filter != "All":
+        events = [e for e in events if e["name"] == event_filter]
 
     # Separate into active and upcoming events
     active_events = []
@@ -187,6 +193,17 @@ def main(config):
             "map": event["map"],
             "remaining_ms": int(event["endTime"]) - now_ms,
             "type": "active",
+        })
+
+    # When filtering to one event type, also show when it next starts.
+    # Ceasefire hops maps every hour, so this shows where it goes next.
+    if event_filter != "All" and len(upcoming_events) > 0:
+        nxt = sorted(upcoming_events, key = lambda e: int(e["startTime"]))[0]
+        display_events.append({
+            "name": nxt["name"],
+            "map": nxt["map"],
+            "remaining_ms": int(nxt["startTime"]) - now_ms,
+            "type": "upcoming",
         })
 
     # Fallback if no events
@@ -334,6 +351,28 @@ def get_schema():
         schema.Option(display = "Blue Gate", value = "Blue Gate"),
         schema.Option(display = "Stella Montis", value = "Stella Montis"),
         schema.Option(display = "Riven Tides", value = "Riven Tides"),
+        schema.Option(display = "Pendola Pass", value = "Pendola Pass"),
+    ]
+
+    event_types = [
+        schema.Option(display = "All Events", value = "All"),
+        schema.Option(display = "Ceasefire", value = "Ceasefire"),
+        schema.Option(display = "ARC Frigate", value = "ARC Frigate"),
+        schema.Option(display = "Bird City", value = "Bird City"),
+        schema.Option(display = "Close Scrutiny", value = "Close Scrutiny"),
+        schema.Option(display = "Cold Snap", value = "Cold Snap"),
+        schema.Option(display = "Electromagnetic Storm", value = "Electromagnetic Storm"),
+        schema.Option(display = "Harvester", value = "Harvester"),
+        schema.Option(display = "Hidden Bunker", value = "Hidden Bunker"),
+        schema.Option(display = "Hurricane", value = "Hurricane"),
+        schema.Option(display = "Launch Tower Loot", value = "Launch Tower Loot"),
+        schema.Option(display = "Locked Gate", value = "Locked Gate"),
+        schema.Option(display = "Lush Blooms", value = "Lush Blooms"),
+        schema.Option(display = "Matriarch", value = "Matriarch"),
+        schema.Option(display = "Night Raid", value = "Night Raid"),
+        schema.Option(display = "Prospecting Probes", value = "Prospecting Probes"),
+        schema.Option(display = "Redirection", value = "Redirection"),
+        schema.Option(display = "Snowblind", value = "Snowblind"),
     ]
 
     return schema.Schema(
@@ -354,6 +393,14 @@ def get_schema():
                 icon = "map",
                 default = "All",
                 options = maps,
+            ),
+            schema.Dropdown(
+                id = "event_filter",
+                name = "Event Filter",
+                desc = "Show only one event type (also shows when it next starts)",
+                icon = "filter",
+                default = "All",
+                options = event_types,
             ),
         ],
     )
