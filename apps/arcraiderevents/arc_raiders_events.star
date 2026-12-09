@@ -14,6 +14,7 @@ load("time.star", "time")
 
 API_URL = "https://metaforge.app/api/arc-raiders/events-schedule"
 CACHE_TTL = 300  # 5 minutes
+SPLIT_VIEW_SECONDS = 15  # length of the split-view animation (countdown ticks each second)
 MAX_ACTIVE = 6  # max concurrent events to cycle through (6 maps, ~4s each)
 
 # Server region. Map conditions run on per-region schedules since patch 1.42.0.
@@ -152,6 +153,88 @@ def fetch_events(region):
     cache.set(cache_key, json.encode(events), ttl_seconds = CACHE_TTL)
     return events
 
+def merge_runs(events):
+    """Merge back-to-back entries of the same event on the same map.
+
+    MetaForge lists events in 1-hour slots, so an event that stays on one map
+    for two hours shows up as two entries. Returns new dicts sorted by start.
+    """
+    ordered = sorted(events, key = lambda e: int(e["startTime"]))
+    runs = []
+    for e in ordered:
+        start = int(e["startTime"])
+        end = int(e["endTime"])
+        if runs:
+            last = runs[-1]
+            if last["name"] == e["name"] and last["map"] == e["map"] and last["endTime"] == start:
+                last["endTime"] = end
+                continue
+        runs.append({"name": e["name"], "map": e["map"], "startTime": start, "endTime": end})
+    return runs
+
+def split_row(label, label_color, countdown, timer_color, map_name, map_color):
+    """Two lines: label + countdown, then the full map name."""
+    return render.Column(
+        children = [
+            render.Row(
+                expanded = True,
+                main_align = "space_between",
+                children = [
+                    render.Text(label, color = label_color, font = "tom-thumb"),
+                    render.Text(countdown, color = timer_color, font = "tom-thumb"),
+                ],
+            ),
+            render.Text(map_name.upper(), color = map_color, font = "CG-pixel-3x5-mono"),
+        ],
+    )
+
+def split_view(event_name, current, upcoming, now_ms):
+    """Current and next occurrence of one event type on a single screen.
+
+    current/upcoming are run dicts (or None). Countdown ticks once per second.
+    """
+    frames = []
+    for sec in range(SPLIT_VIEW_SECONDS):
+        t = now_ms + sec * 1000
+        rows = []
+        if current:
+            rows.append(split_row("NOW", ARC_GREEN, format_countdown(current["endTime"] - t), ARC_RED, current["map"], ARC_CYAN))
+        else:
+            rows.append(split_row("NOW", GRAY, "--", GRAY, "NOT ACTIVE", GRAY))
+        rows.append(render.Box(width = 64, height = 1, color = "#806b00"))
+        if upcoming:
+            rows.append(split_row("NEXT", ARC_CYAN, format_countdown(upcoming["startTime"] - t), ARC_CYAN, upcoming["map"], WHITE))
+        else:
+            rows.append(split_row("NEXT", GRAY, "--", GRAY, "NONE SCHEDULED", GRAY))
+
+        frames.append(render.Box(
+            color = BG_DARK,
+            child = render.Column(
+                expanded = True,
+                main_align = "space_between",
+                children = [
+                    render.Row(
+                        expanded = True,
+                        main_align = "center",
+                        cross_align = "center",
+                        children = [
+                            render.Box(width = 1, height = 5, color = ARC_CYAN),
+                            render.Box(width = 1, height = 5, color = ARC_GREEN),
+                            render.Box(width = 1, height = 5, color = ARC_YELLOW),
+                            render.Box(width = 1, height = 5, color = ARC_RED),
+                            render.Box(width = 2, height = 1),
+                            render.Text(fit_event_name(event_name).upper(), color = ARC_YELLOW, font = "tom-thumb"),
+                        ],
+                    ),
+                ] + rows,
+            ),
+        ))
+
+    return render.Root(
+        delay = 1000,
+        child = render.Animation(children = frames),
+    )
+
 def main(config):
     # Get current time in milliseconds
     now = time.now()
@@ -173,6 +256,21 @@ def main(config):
     # Filter by event type if specified
     if event_filter != "All":
         events = [e for e in events if e["name"] == event_filter]
+
+        layout = config.get("layout", "split")
+        if layout == "split":
+            runs = merge_runs(events)
+            current = None
+            upcoming = None
+            for r in runs:
+                if r["startTime"] <= now_ms and now_ms < r["endTime"]:
+                    current = r
+                elif r["startTime"] > now_ms and upcoming == None:
+                    upcoming = r
+            return split_view(event_filter, current, upcoming, now_ms)
+
+        # Rotating layout: merge back-to-back slots so "upcoming" is a real change
+        events = merge_runs(events)
 
     # Separate into active and upcoming events
     active_events = []
@@ -401,6 +499,17 @@ def get_schema():
                 icon = "filter",
                 default = "All",
                 options = event_types,
+            ),
+            schema.Dropdown(
+                id = "layout",
+                name = "Layout",
+                desc = "With an event filter: show now + next on one screen, or rotate between them",
+                icon = "tableColumns",
+                default = "split",
+                options = [
+                    schema.Option(display = "Now + Next (one screen)", value = "split"),
+                    schema.Option(display = "Rotate", value = "rotate"),
+                ],
             ),
         ],
     )
