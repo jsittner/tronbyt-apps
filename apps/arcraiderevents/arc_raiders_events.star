@@ -14,7 +14,6 @@ load("time.star", "time")
 
 API_URL = "https://metaforge.app/api/arc-raiders/events-schedule"
 CACHE_TTL = 300  # 5 minutes
-SPLIT_VIEW_SECONDS = 15  # length of the split-view animation (countdown ticks each second)
 MAX_ACTIVE = 6  # max concurrent events to cycle through (6 maps, ~4s each)
 
 # Server region. Map conditions run on per-region schedules since patch 1.42.0.
@@ -188,26 +187,34 @@ def split_row(label, label_color, countdown, timer_color, map_name, map_color):
         ],
     )
 
+def format_minutes(ms_remaining):
+    """Whole minutes, rounded up: "1h 20m", "45m", "<1m"."""
+    if ms_remaining <= 0:
+        return "NOW"
+    mins = (int(ms_remaining) + 59999) // 60000
+    if mins >= 60:
+        return str(mins // 60) + "h " + pad_zero(mins % 60) + "m"
+    return str(mins) + "m"
+
 def split_view(event_name, current, upcoming, now_ms):
     """Current and next occurrence of one event type on a single screen.
 
-    current/upcoming are run dicts (or None). Countdown ticks once per second.
+    current/upcoming are run dicts (or None). Static frame with minute
+    precision, so it stays accurate as long as the app re-renders often.
     """
-    frames = []
-    for sec in range(SPLIT_VIEW_SECONDS):
-        t = now_ms + sec * 1000
-        rows = []
-        if current:
-            rows.append(split_row("NOW", ARC_GREEN, format_countdown(current["endTime"] - t), ARC_RED, current["map"], ARC_CYAN))
-        else:
-            rows.append(split_row("NOW", GRAY, "--", GRAY, "NOT ACTIVE", GRAY))
-        rows.append(render.Box(width = 64, height = 1, color = "#806b00"))
-        if upcoming:
-            rows.append(split_row("NEXT", ARC_CYAN, format_countdown(upcoming["startTime"] - t), ARC_CYAN, upcoming["map"], WHITE))
-        else:
-            rows.append(split_row("NEXT", GRAY, "--", GRAY, "NONE SCHEDULED", GRAY))
+    rows = []
+    if current:
+        rows.append(split_row("NOW", ARC_GREEN, format_minutes(current["endTime"] - now_ms), ARC_RED, current["map"], ARC_CYAN))
+    else:
+        rows.append(split_row("NOW", GRAY, "--", GRAY, "NOT ACTIVE", GRAY))
+    rows.append(render.Box(width = 64, height = 1, color = "#806b00"))
+    if upcoming:
+        rows.append(split_row("NEXT", ARC_CYAN, format_minutes(upcoming["startTime"] - now_ms), ARC_CYAN, upcoming["map"], WHITE))
+    else:
+        rows.append(split_row("NEXT", GRAY, "--", GRAY, "NONE SCHEDULED", GRAY))
 
-        frames.append(render.Box(
+    return render.Root(
+        child = render.Box(
             color = BG_DARK,
             child = render.Column(
                 expanded = True,
@@ -228,11 +235,7 @@ def split_view(event_name, current, upcoming, now_ms):
                     ),
                 ] + rows,
             ),
-        ))
-
-    return render.Root(
-        delay = 1000,
-        child = render.Animation(children = frames),
+        ),
     )
 
 def main(config):
