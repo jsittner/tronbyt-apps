@@ -199,8 +199,8 @@ def format_minutes(ms_remaining):
 def split_view(event_name, current, upcoming, now_ms):
     """Current and next occurrence of one event type on a single screen.
 
-    current/upcoming are run dicts (or None). Static frame with minute
-    precision, so it stays accurate as long as the app re-renders often.
+    current/upcoming are run dicts (or None). NOW shows time left; NEXT shows
+    how long the event will run on the next map. Static frame, minute precision.
     """
     rows = []
     if current:
@@ -209,7 +209,9 @@ def split_view(event_name, current, upcoming, now_ms):
         rows.append(split_row("NOW", GRAY, "--", GRAY, "NOT ACTIVE", GRAY))
     rows.append(render.Box(width = 64, height = 1, color = "#806b00"))
     if upcoming:
-        rows.append(split_row("NEXT", ARC_CYAN, format_minutes(upcoming["startTime"] - now_ms), ARC_CYAN, upcoming["map"], WHITE))
+        # How long the event will stay on the next map (static), e.g. "60m", "120m"
+        duration_mins = (upcoming["endTime"] - upcoming["startTime"]) // 60000
+        rows.append(split_row("NEXT", ARC_CYAN, str(duration_mins) + "m", ARC_CYAN, upcoming["map"], WHITE))
     else:
         rows.append(split_row("NEXT", GRAY, "--", GRAY, "NONE SCHEDULED", GRAY))
 
